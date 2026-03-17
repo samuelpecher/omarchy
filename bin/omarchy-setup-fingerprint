@@ -95,7 +95,210 @@ if [[ "--remove" == $1 ]]; then
   sudo pacman -Rns --noconfirm fprintd
 
   print_success "Fingerprint authentication has been completely removed."
-else
+  exit 0
+fi
+
+ALL_FINGERS=(left-thumb left-index-finger left-middle-finger left-ring-finger left-little-finger
+  right-thumb right-index-finger right-middle-finger right-ring-finger right-little-finger)
+
+finger_to_display() {
+  local finger="$1"
+  echo "$finger" | sed 's/-/ /g' | sed 's/\b\(.\)/\u\1/g'
+}
+
+display_to_finger() {
+  local display="$1"
+  echo "$display" | tr '[:upper:]' '[:lower:]' | sed 's/ /-/g'
+}
+
+get_enrolled_fingers() {
+  fprintd-list "$USER" 2>/dev/null | grep -oP '^\s+-\s+#\d+:\s+\K\S+' || true
+}
+
+get_available_fingers() {
+  local enrolled
+  enrolled=$(get_enrolled_fingers)
+  for finger in "${ALL_FINGERS[@]}"; do
+    if ! echo "$enrolled" | grep -qx "$finger"; then
+      echo "$finger"
+    fi
+  done
+}
+
+is_pam_configured() {
+  grep -q pam_fprintd.so /etc/pam.d/sudo 2>/dev/null
+}
+
+add_finger() {
+  local available
+  available=$(get_available_fingers)
+
+  if [[ -z $available ]]; then
+    print_info "All fingers are already enrolled."
+    return
+  fi
+
+  local display_options=()
+  while IFS= read -r finger; do
+    display_options+=("$(finger_to_display "$finger")")
+  done <<< "$available"
+
+  local choice
+  choice=$(printf '%s\n' "${display_options[@]}" | gum choose --header "Select a finger to enroll:")
+
+  if [[ -z $choice ]]; then
+    return
+  fi
+
+  local finger
+  finger=$(display_to_finger "$choice")
+
+  print_info "\nEnrolling $choice..."
+  print_info "Keep moving the finger around on sensor until the process completes.\n"
+
+  if fprintd-enroll -f "$finger" "$USER"; then
+    print_success "\n$choice enrolled successfully!"
+
+    print_info "\nNow let's verify that it's working correctly.\n"
+    if fprintd-verify -f "$finger" "$USER"; then
+      print_success "\nVerification passed!"
+    else
+      print_error "\nVerification failed. You may want to try enrolling again."
+    fi
+  else
+    print_error "\nEnrollment failed. Please try again."
+  fi
+}
+
+remove_finger() {
+  local enrolled
+  enrolled=$(get_enrolled_fingers)
+
+  if [[ -z $enrolled ]]; then
+    print_info "No fingerprints enrolled."
+    return
+  fi
+
+  local display_options=()
+  while IFS= read -r finger; do
+    display_options+=("$(finger_to_display "$finger")")
+  done <<< "$enrolled"
+
+  local choice
+  choice=$(printf '%s\n' "${display_options[@]}" | gum choose --header "Select a finger to remove:")
+
+  if [[ -z $choice ]]; then
+    return
+  fi
+
+  if gum confirm "Remove $choice?"; then
+    local finger
+    finger=$(display_to_finger "$choice")
+
+    if fprintd-delete "$USER" -f "$finger"; then
+      print_success "$choice removed."
+    else
+      print_error "Failed to remove $choice."
+    fi
+  fi
+}
+
+remove_all_fingers() {
+  local enrolled
+  enrolled=$(get_enrolled_fingers)
+
+  if [[ -z $enrolled ]]; then
+    print_info "No fingerprints enrolled."
+    return
+  fi
+
+  if gum confirm "Remove all enrolled fingerprints?"; then
+    if fprintd-delete "$USER"; then
+      print_success "All fingerprints removed."
+    else
+      print_error "Failed to remove fingerprints."
+    fi
+  fi
+}
+
+show_menu() {
+  while true; do
+    echo ""
+    print_success "Fingerprint Manager"
+    echo ""
+
+    local enrolled
+    enrolled=$(get_enrolled_fingers)
+
+    if [[ -n $enrolled ]]; then
+      echo "Enrolled fingerprints:"
+      while IFS= read -r finger; do
+        echo "  - $(finger_to_display "$finger")"
+      done <<< "$enrolled"
+    else
+      echo "No fingerprints enrolled."
+    fi
+
+    echo ""
+    local action
+    action=$(gum choose --header "What would you like to do?" \
+      "Add fingerprint" \
+      "Remove fingerprint" \
+      "Remove all fingerprints" \
+      "Exit")
+
+    case "$action" in
+      "Add fingerprint") add_finger ;;
+      "Remove fingerprint") remove_finger ;;
+      "Remove all fingerprints") remove_all_fingers ;;
+      "Exit"|"") break ;;
+    esac
+  done
+}
+
+enroll_finger_direct() {
+  local finger="$1"
+  local valid=false
+
+  for f in "${ALL_FINGERS[@]}"; do
+    if [[ "$f" == "$finger" ]]; then
+      valid=true
+      break
+    fi
+  done
+
+  if [[ "$valid" != true ]]; then
+    print_error "Invalid finger name: $finger"
+    echo ""
+    echo "Valid finger names:"
+    for f in "${ALL_FINGERS[@]}"; do
+      echo "  $f"
+    done
+    exit 1
+  fi
+
+  local display
+  display=$(finger_to_display "$finger")
+
+  print_info "Enrolling $display..."
+  print_info "Keep moving the finger around on sensor until the process completes.\n"
+
+  if fprintd-enroll -f "$finger" "$USER"; then
+    print_success "\n$display enrolled successfully!"
+
+    print_info "\nNow let's verify that it's working correctly.\n"
+    if fprintd-verify -f "$finger" "$USER"; then
+      print_success "\nVerification passed!"
+    else
+      print_error "\nVerification failed. You may want to try enrolling again."
+    fi
+  else
+    print_error "\nEnrollment failed. Please try again."
+    exit 1
+  fi
+}
+
+first_time_setup() {
   print_success "Setting up fingerprint scanner for authentication.\n"
 
   # Install required packages
@@ -131,4 +334,13 @@ else
     print_error "\nEnrollment failed. Please try again."
     exit 1
   fi
+}
+
+if [[ -n $1 ]]; then
+  enroll_finger_direct "$1"
+else
+  if ! is_pam_configured; then
+    first_time_setup
+  fi
+  show_menu
 fi
