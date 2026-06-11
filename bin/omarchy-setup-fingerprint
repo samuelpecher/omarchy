@@ -129,6 +129,29 @@ is_pam_configured() {
   grep -q pam_fprintd.so /etc/pam.d/sudo 2>/dev/null
 }
 
+enroll_and_verify() {
+  local finger="$1"
+  local display
+  display=$(finger_to_display "$finger")
+
+  print_info "\nEnrolling $display..."
+  print_info "Keep moving the finger around on sensor until the process completes.\n"
+
+  if fprintd-enroll -f "$finger" "$USER"; then
+    print_success "\n$display enrolled successfully!"
+
+    print_info "\nNow let's verify that it's working correctly.\n"
+    if fprintd-verify -f "$finger" "$USER"; then
+      print_success "\nVerification passed!"
+    else
+      print_error "\nVerification failed. You may want to try enrolling again."
+    fi
+  else
+    print_error "\nEnrollment failed. Please try again."
+    return 1
+  fi
+}
+
 add_finger() {
   local available
   available=$(get_available_fingers)
@@ -150,24 +173,7 @@ add_finger() {
     return
   fi
 
-  local finger
-  finger=$(display_to_finger "$choice")
-
-  print_info "\nEnrolling $choice..."
-  print_info "Keep moving the finger around on sensor until the process completes.\n"
-
-  if fprintd-enroll -f "$finger" "$USER"; then
-    print_success "\n$choice enrolled successfully!"
-
-    print_info "\nNow let's verify that it's working correctly.\n"
-    if fprintd-verify -f "$finger" "$USER"; then
-      print_success "\nVerification passed!"
-    else
-      print_error "\nVerification failed. You may want to try enrolling again."
-    fi
-  else
-    print_error "\nEnrollment failed. Please try again."
-  fi
+  enroll_and_verify "$(display_to_finger "$choice")"
 }
 
 remove_finger() {
@@ -277,25 +283,7 @@ enroll_finger_direct() {
     exit 1
   fi
 
-  local display
-  display=$(finger_to_display "$finger")
-
-  print_info "Enrolling $display..."
-  print_info "Keep moving the finger around on sensor until the process completes.\n"
-
-  if fprintd-enroll -f "$finger" "$USER"; then
-    print_success "\n$display enrolled successfully!"
-
-    print_info "\nNow let's verify that it's working correctly.\n"
-    if fprintd-verify -f "$finger" "$USER"; then
-      print_success "\nVerification passed!"
-    else
-      print_error "\nVerification failed. You may want to try enrolling again."
-    fi
-  else
-    print_error "\nEnrollment failed. Please try again."
-    exit 1
-  fi
+  enroll_and_verify "$finger" || exit 1
 }
 
 first_time_setup() {
